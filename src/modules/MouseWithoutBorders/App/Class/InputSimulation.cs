@@ -15,6 +15,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.ServiceProcess;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 
 using Microsoft.PowerToys.Settings.UI.Library;
 using MouseWithoutBorders.Core;
@@ -48,9 +49,33 @@ namespace MouseWithoutBorders.Class
             return injectedInput;
         }
 
+        // MWB sends and handles logical buttons (left = primary), but Windows treats injected buttons as physical ones and
+        // applies the local "Primary mouse button" setting to them. Swap them first so the two swaps cancel each other out.
+        internal static int ToPhysicalMouseButtons(int mouseEventFlags, bool buttonsSwapped)
+        {
+            if (!buttonsSwapped)
+            {
+                return mouseEventFlags;
+            }
+
+            const int LeftButton = (int)(NativeMethods.MOUSEEVENTF.LEFTDOWN | NativeMethods.MOUSEEVENTF.LEFTUP);
+            const int RightButton = (int)(NativeMethods.MOUSEEVENTF.RIGHTDOWN | NativeMethods.MOUSEEVENTF.RIGHTUP);
+
+            // RIGHTDOWN and RIGHTUP are LEFTDOWN and LEFTUP shifted by two bits.
+            return (mouseEventFlags & ~(LeftButton | RightButton))
+                | ((mouseEventFlags & LeftButton) << 2)
+                | ((mouseEventFlags & RightButton) >> 2);
+        }
+
         private static uint SendInputEx(NativeMethods.INPUT input)
         {
             Common.PaintCount = 0;
+
+            // Mouse
+            if (input.type == 0)
+            {
+                input.mi.dwFlags = ToPhysicalMouseButtons(input.mi.dwFlags, SystemInformation.MouseButtonsSwapped);
+            }
 
             uint rv = 0;
             if (Common.Is64bitOS)
