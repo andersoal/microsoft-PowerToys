@@ -1,0 +1,183 @@
+# Builds an unsigned PowerToys installer with this fork's Mouse Without Borders fixes and attaches it to a draft release.
+# The steps follow .pipelines/v2/templates/job-build-project.yml and steps-build-installer-vnext.yml.
+name: MWB preview
+
+on:
+  push:
+    branches:
+      - release/mwb-preview
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mwb-preview
+  cancel-in-progress: true
+
+env:
+  VERSION: 0.103.9001
+  NUGET_PACKAGES: C:\NuGetPackages
+  NODE_OPTIONS: --max_old_space_size=8192
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  test:
+    name: Mouse Without Borders tests
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 120
+    steps:
+      - name: Allow long paths
+        run: git config --system core.longpaths true
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Set up the build tools
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -property installationPath
+          "$vs\MSBuild\Current\Bin\amd64" >> $env:GITHUB_PATH
+          "VCPKG_ROOT=$vs\VC\vcpkg" >> $env:GITHUB_ENV
+          nuget restore packages.config -ConfigFile nuget.config -PackagesDirectory packages
+
+      - name: Build the tests
+        run: |
+          msbuild src\modules\MouseWithoutBorders\MouseWithoutBorders.UnitTests\MouseWithoutBorders.UnitTests.csproj -restore -m -v:minimal /p:Platform=x64 /p:Configuration=Release /p:RestorePackagesConfig=true /p:CIBuild=true "/p:SolutionDir=$pwd\" "/bl:logs\tests.binlog"
+          exit $LASTEXITCODE
+
+      - name: Run the tests
+        run: |
+          $tests = Get-ChildItem -Recurse -Filter MouseWithoutBorders.UnitTests.exe | Where-Object FullName -NotMatch '\\obj\\' | Select-Object -First 1
+          if (-not $tests) { throw 'Test executable not found.' }
+          & $tests.FullName --results-directory "$pwd\logs" --report-trx
+          exit $LASTEXITCODE
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-logs
+          path: logs
+          if-no-files-found: ignore
+
+  build:
+    name: Installer
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 350
+    steps:
+      - name: Allow long paths
+        run: |
+          git config --system core.longpaths true
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Set up the build tools
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.Component.MSBuild -property installationPath
+          "$vs\MSBuild\Current\Bin\amd64" >> $env:GITHUB_PATH
+          "VCPKG_ROOT=$vs\VC\vcpkg" >> $env:GITHUB_ENV
+          nuget restore packages.config -ConfigFile nuget.config -PackagesDirectory packages
+
+      - name: Set the version
+        run: .pipelines\versionSetting.ps1 -versionNumber $env:VERSION -DevEnvironment Local -Channel private -SourceCommit $env:GITHUB_SHA
+
+      - name: Build PowerToys
+        run: |
+          msbuild PowerToys.slnx -restore -graph -m -v:minimal /p:Platform=x64 /p:Configuration=Release /p:RestorePackagesConfig=true /p:CIBuild=true /p:BuildTests=false "/bl:logs\main.binlog"
+          exit $LASTEXITCODE
+
+      - name: Check that the fixes are in the build
+        run: |
+          $dll = Get-Item x64\Release\PowerToys.MouseWithoutBorders.dll
+          $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($dll))
+          foreach ($name in 'ToPhysicalMouseButtons', 'KeyboardText') {
+            if (-not $text.Contains($name)) { throw "$name is missing from $dll." }
+          }
+          $dll.VersionInfo | Format-List FileVersion, ProductVersion
+
+      - name: Generate the DSC manifests
+        run: .pipelines\generateDscManifests.ps1 -BuildPlatform x64 -BuildConfiguration Release -RepoRoot $pwd
+
+      - name: Publish the apps for packaging
+        run: |
+          msbuild installer\PowerToysSetupVNext\PublishForPackaging.proj /target:Publish -m -v:minimal "/p:PowerToysRoot=$pwd" /p:Platform=x64 /p:Configuration=Release "/bl:logs\publish.binlog"
+          exit $LASTEXITCODE
+
+      - name: Build the installer support libraries
+        env:
+          IsPipeline: '1'
+        run: |
+          msbuild installer\PowerToysSetup.slnx "/t:PowerToysSetupCustomActionsVNext;SilentFilesInUseBAFunction" "/p:RunBuildEvents=true;RestorePackagesConfig=true;CIBuild=true" -restore -graph -m -v:minimal /p:Platform=x64 /p:Configuration=Release "/bl:logs\installer-actions.binlog"
+          exit $LASTEXITCODE
+
+      - name: Build the installers
+        run: |
+          foreach ($perUser in 'false', 'true') {
+            msbuild installer\PowerToysSetup.slnx -restore /t:PowerToysInstallerVNext "/p:RunBuildEvents=false;PerUser=$perUser;BuildProjectReferences=false;CIBuild=true;SuppressValidation=true" -m -v:minimal /p:Platform=x64 /p:Configuration=Release "/bl:logs\msi-$perUser.binlog"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          foreach ($perUser in 'false', 'true') {
+            msbuild installer\PowerToysSetup.slnx -restore /t:PowerToysBootstrapperVNext "/p:PerUser=$perUser;BuildProjectReferences=false;CIBuild=true" -m -v:minimal /p:Platform=x64 /p:Configuration=Release "/bl:logs\bundle-$perUser.binlog"
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+
+      - name: Collect the installers
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Get-ChildItem installer\PowerToysSetupVNext\x64\Release -Recurse -Filter "PowerToys*Setup-$env:VERSION-x64.exe" | Copy-Item -Destination out
+          if ((Get-ChildItem out).Count -ne 2) { Get-ChildItem installer -Recurse -Include *.exe, *.msi | ForEach-Object FullName; throw 'Expected two installers.' }
+          Get-ChildItem out | Get-FileHash | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Tee-Object out\SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: out
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs
+          path: logs
+          if-no-files-found: ignore
+
+  release:
+    name: Draft release
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: mwb-preview-0.103.9001
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers
+          path: out
+
+      - name: Create or update the draft
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" out/* --clobber
+            gh release edit "$TAG" --draft --prerelease --target "$GITHUB_SHA" --notes-file .github/mwb-preview-notes.md
+          else
+            gh release create "$TAG" out/* --draft --prerelease --target "$GITHUB_SHA" --title "Unofficial Mouse Without Borders preview $VERSION" --notes-file .github/mwb-preview-notes.md
+          fi
