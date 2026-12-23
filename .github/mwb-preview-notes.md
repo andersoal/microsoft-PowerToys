@@ -14,6 +14,8 @@ The comparison with this fork's own fix is in https://github.com/andersoal/micro
 
 Command Palette and some right-click menu entries need signed packages and may not work in this build.
 
+The interface is in English only, because the translations are not in the public repository.
+
 ## Go back
 
 To return to preview 0.103.9001 or to an official 0.103 version, uninstall PowerToys first. A later official version, such as 0.104, replaces this build.
