@@ -147,9 +147,23 @@ namespace MouseWithoutBorders.Class
                 dwFlags |= NativeMethods.KEYEVENTF.EXTENDEDKEY;
             }
 
-            scanCode = NativeMethods.MapVirtualKey((uint)kd.wVk, 0);
+            scanCode = NativeMethods.MapVirtualKey((uint)kd.VirtualKey, 0);
 
-            InputProcessKeyEx(kd.wVk, kd.dwFlags, out bool eatKey);
+            InputProcessKeyEx(kd.VirtualKey, kd.dwFlags, out bool eatKey);
+
+            if (!eatKey)
+            {
+                byte[] modifiers = KeyboardText.GetModifierState();
+                bool capsLock = (NativeMethods.GetKeyState((int)VK.CAPITAL) & 1) != 0;
+                string text = KeyboardTextWriter.Convert(kd, modifiers, capsLock, KeyboardText.GetActiveLayout(), out bool replayKey);
+
+                if (text.Length > 0)
+                {
+                    TypeText(text, modifiers);
+                }
+
+                eatKey = !replayKey;
+            }
 
             if (!eatKey)
             {
@@ -161,7 +175,7 @@ namespace MouseWithoutBorders.Class
                 structInput.type = 1;
                 structInput.ki.wScan = (short)scanCode;
                 structInput.ki.time = 0;
-                structInput.ki.wVk = (short)kd.wVk;
+                structInput.ki.wVk = (short)kd.VirtualKey;
                 structInput.ki.dwFlags = (int)dwFlags;
                 structInput.ki.dwExtraInfo = NativeMethods.GetMessageExtraInfo();
 
@@ -179,6 +193,48 @@ namespace MouseWithoutBorders.Class
 
             log += "*"; // ((Keys)kd.wVk).ToString(CultureInfo.InvariantCulture);
             Logger.LogDebug(log);
+        }
+
+        private static void TypeText(string text, byte[] modifiers)
+        {
+            // With AltGr down, apps would take the typed characters for shortcuts, so release it while typing.
+            bool releaseAltGr = KeyboardText.IsDown(modifiers, VK.CONTROL) && KeyboardText.IsDown(modifiers, VK.RMENU);
+
+            Common.DoSomethingInTheInputSimulationThread(() =>
+            {
+                InputHook.RealData = false;
+
+                if (releaseAltGr)
+                {
+                    SendKeyboardInput((short)VK.RMENU, 0x38, NativeMethods.KEYEVENTF.EXTENDEDKEY | NativeMethods.KEYEVENTF.KEYUP);
+                    SendKeyboardInput((short)VK.LCONTROL, 0x1D, NativeMethods.KEYEVENTF.KEYUP);
+                }
+
+                foreach (char character in text)
+                {
+                    SendKeyboardInput(0, (short)character, NativeMethods.KEYEVENTF.UNICODE);
+                    SendKeyboardInput(0, (short)character, NativeMethods.KEYEVENTF.UNICODE | NativeMethods.KEYEVENTF.KEYUP);
+                }
+
+                if (releaseAltGr)
+                {
+                    SendKeyboardInput((short)VK.LCONTROL, 0x1D, NativeMethods.KEYEVENTF.KEYDOWN);
+                    SendKeyboardInput((short)VK.RMENU, 0x38, NativeMethods.KEYEVENTF.EXTENDEDKEY);
+                }
+
+                InputHook.RealData = true;
+            });
+        }
+
+        private static void SendKeyboardInput(short virtualKey, short scanCode, NativeMethods.KEYEVENTF flags)
+        {
+            NativeMethods.INPUT input = default;
+            input.type = 1;
+            input.ki.wVk = virtualKey;
+            input.ki.wScan = scanCode;
+            input.ki.dwFlags = (int)flags;
+            input.ki.dwExtraInfo = NativeMethods.GetMessageExtraInfo();
+            _ = SendInputEx(input);
         }
 
         // Md.X, Md.Y is from 0 to 65535
@@ -380,6 +436,7 @@ namespace MouseWithoutBorders.Class
                 TaskScheduler.Default);
         }
 
+        private static readonly KeyboardText.Writer KeyboardTextWriter = new();
         private static bool winDown;
         private static bool ctrlDown;
         private static bool altDown;
@@ -502,6 +559,7 @@ namespace MouseWithoutBorders.Class
         internal static void ResetSystemKeyFlags()
         {
             ctrlDown = winDown = altDown = false;
+            KeyboardTextWriter.Reset();
         }
     }
 }
