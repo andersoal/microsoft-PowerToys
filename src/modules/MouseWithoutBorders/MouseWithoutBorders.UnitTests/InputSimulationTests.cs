@@ -7,7 +7,7 @@ using MouseWithoutBorders.Class;
 
 using static MouseWithoutBorders.Class.NativeMethods;
 
-namespace MouseWithoutBorders.UnitTests.Class;
+namespace MouseWithoutBorders.UnitTests;
 
 [TestClass]
 public sealed class InputSimulationTests
