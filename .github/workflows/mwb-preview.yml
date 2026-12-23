@@ -116,11 +116,15 @@ jobs:
         env:
           IsPipeline: '1'
         run: |
+          # The build events run Windows PowerShell, which cannot load its own modules with the PowerShell 7 module path.
+          $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
           msbuild installer\PowerToysSetup.slnx "/t:PowerToysSetupCustomActionsVNext;SilentFilesInUseBAFunction" "/p:RunBuildEvents=true;RestorePackagesConfig=true;CIBuild=true" -restore -graph -m -v:minimal /p:Platform=x64 /p:Configuration=Release "/bl:logs\installer-actions.binlog"
           exit $LASTEXITCODE
 
       - name: Build the installers
         run: |
+          # The build events run Windows PowerShell, which cannot load its own modules with the PowerShell 7 module path.
+          $env:PSModulePath = "$env:ProgramFiles\WindowsPowerShell\Modules;$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
           foreach ($perUser in 'false', 'true') {
             msbuild installer\PowerToysSetup.slnx -restore /t:PowerToysInstallerVNext "/p:RunBuildEvents=false;PerUser=$perUser;BuildProjectReferences=false;CIBuild=true;SuppressValidation=true" -m -v:minimal /p:Platform=x64 /p:Configuration=Release "/bl:logs\msi-$perUser.binlog"
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
