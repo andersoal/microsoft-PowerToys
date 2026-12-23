@@ -76,6 +76,7 @@ namespace MouseWithoutBorders.Class
         private static KeyboardHookStruct keyboardHookStruct;
         private static MOUSEDATA hookCallbackMouseData;
         private static KEYBDDATA hookCallbackKeybdData;
+        private static readonly KeyboardText.Reader KeyboardTextReader = new();
 
         private static bool winDown;
         private static bool altDown;
@@ -350,12 +351,14 @@ namespace MouseWithoutBorders.Class
 
             if (nCode >= 0 && KeyboardEvent != null)
             {
+                KeyboardTextReader.TrackModifier(keyboardHookStruct.VkCode, (keyboardHookStruct.Flags & (int)WM.LLKHF.UP) != 0);
+
                 if (!ProcessKeyEx(keyboardHookStruct.VkCode, keyboardHookStruct.Flags, hookCallbackKeybdData))
                 {
                     return 1;
                 }
 
-                KeyboardEvent(hookCallbackKeybdData);
+                KeyboardEvent(AddText(hookCallbackKeybdData, keyboardHookStruct.ScanCode));
             }
 
             if (Common.DesMachineID == ID.NONE || Common.DesMachineID == ID.ALL || Common.DesMachineID == Common.MachineID)
@@ -366,6 +369,30 @@ namespace MouseWithoutBorders.Class
             {
                 return 1;
             }
+        }
+
+        // Keys released on another desktop, such as after Ctrl+Alt+Del, are never seen by the hook.
+        internal static void ResetKeyboardText()
+        {
+            KeyboardTextReader.Reset();
+        }
+
+        private static KEYBDDATA AddText(KEYBDDATA key, int scanCode)
+        {
+            if (MachineStuff.NewDesMachineID == Common.MachineID || MachineStuff.NewDesMachineID == ID.ALL || MachineStuff.NewDesMachineID == ID.NONE)
+            {
+                // The key is also typed on this machine, so its dead keys must be left alone.
+                KeyboardTextReader.ResetDeadKey();
+                return key;
+            }
+
+            if ((key.dwFlags & (int)WM.LLKHF.UP) != 0)
+            {
+                return key;
+            }
+
+            string text = KeyboardTextReader.Read(key.VirtualKey, scanCode, KeyboardText.GetActiveLayout(), out bool isDeadKey);
+            return key.WithText(text, isDeadKey);
         }
 
         private bool ProcessKeyEx(int vkCode, int flags, KEYBDDATA hookCallbackKeybdData)

@@ -347,6 +347,7 @@ namespace MouseWithoutBorders
                         Common.DoSomethingInTheInputCallbackThread(() =>
                         {
                             Common.Hook?.ResetLastSwitchKeys();
+                            InputHook.ResetKeyboardText();
                         });
 
                         WinAPI.CheckForDesktopSwitchEvent(true);
