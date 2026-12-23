@@ -69,6 +69,7 @@ namespace MouseWithoutBorders.Class
 
         private int hMouseHook;
         private int hKeyboardHook;
+        private static readonly KeyboardText.Reader KeyboardTextReader = new();
         private static NativeMethods.HookProc mouseHookProcedure;
         private static NativeMethods.HookProc keyboardHookProcedure;
 
@@ -76,7 +77,6 @@ namespace MouseWithoutBorders.Class
         private static KeyboardHookStruct keyboardHookStruct;
         private static MOUSEDATA hookCallbackMouseData;
         private static KEYBDDATA hookCallbackKeybdData;
-        private static readonly KeyboardText.Reader KeyboardTextReader = new();
 
         private static bool winDown;
         private static bool altDown;
